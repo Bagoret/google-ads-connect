@@ -19,7 +19,7 @@ GCLOUD = r"""#!/bin/bash
 printf '%s\n' "$*" >> "$LOG"
 printf 'PROMPTS_DISABLED=%s\n' "${CLOUDSDK_CORE_DISABLE_PROMPTS:-}" >> "$LOG.env"
 if [ "$1 $2 $3" = "secrets versions add" ]; then printf 'STDIN=%s\n' "$(cat)" >> "$STDIN_LOG"; exit 0; fi
-if [ "$1 $2" = "builds submit" ]; then cp "$3/Dockerfile" "$CAPTURE/Dockerfile.submitted"; exit 0; fi
+if [ "$1 $2" = "builds submit" ]; then cp "$3/Dockerfile" "$CAPTURE/Dockerfile.submitted"; cp "$3/tools_config.yaml" "$CAPTURE/"; exit 0; fi
 case "$*" in
   "config get-value account") echo "synthetic-user@example.com" ;;
   "projects describe "*"value(projectNumber)"*) echo "123456789012" ;;
@@ -79,9 +79,9 @@ class DeployScriptTest(unittest.TestCase):
         self.assertIn("services enable run.googleapis.com", joined)
         self.assertIn("googleads.googleapis.com", joined)
         self.assertIn("artifacts repositories create mcp-servers", joined)
-        self.assertIn("git clone --quiet --depth 1 --branch v0.0.5 https://github.com/googleads/google-ads-mcp", joined)
+        self.assertIn("git clone --quiet --depth 1 --branch v0.0.7 https://github.com/googleads/google-ads-mcp", joined)
         self.assertIn("builds submit", joined)
-        self.assertIn("--tag us-central1-docker.pkg.dev/shaped-buttress-512811-c9/mcp-servers/google-ads-mcp:0.0.5", joined)
+        self.assertIn("--tag us-central1-docker.pkg.dev/shaped-buttress-512811-c9/mcp-servers/google-ads-mcp:0.0.7", joined)
         self.assertIn("firestore databases create --database=(default) --location=nam5", joined)
         self.assertIn("roles/datastore.user", joined)
         deploy = next(c for c in calls if c.startswith("run deploy"))
@@ -106,6 +106,25 @@ class DeployScriptTest(unittest.TestCase):
         submitted = (self.capture / "Dockerfile.submitted").read_text()
         self.assertIn('RUN uv pip install --system ".[firestore]"', submitted)
         self.assertNotIn("RUN uv pip install --system .\n", submitted)
+
+    def test_only_read_tools_and_claude_redirects_are_deployed(self):
+        _, calls = self.run_script(self.FULL)
+        lines = (self.capture / "tools_config.yaml").read_text().splitlines()
+        enabled = {ln.split(":")[0].strip() for ln in lines if ln.endswith(": true")}
+        self.assertEqual(enabled, {"customers", "search", "metadata"})
+        deploy = next(c for c in calls if c.startswith("run deploy"))
+        self.assertIn("--set-env-vars ^|^", deploy)  # the redirect list contains commas
+        env = dict(kv.split("=", 1) for kv in deploy.split("^|^", 1)[1].split(" --set-secrets")[0].split("|"))
+        self.assertEqual(env["GOOGLE_ADS_MCP_TOOLS_CONFIG"], "/app/tools_config.yaml")
+        self.assertEqual(env["GOOGLE_ADS_MCP_ALLOWED_REDIRECT_URIS"].split(","),
+                         ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"])
+
+    def test_status_flags_an_outdated_server(self):
+        path = Path(self.service_json())
+        path.write_text(path.read_text().replace("google-ads-mcp:0.0.7", "google-ads-mcp:0.0.5"))
+        r, _ = self.run_script([], "--status", extra_env={"SERVICE_JSON_FILE": str(path)})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("not version 0.0.7", r.stdout)
 
     def test_billing_off_stops_before_any_change(self):
         r, calls = self.run_script(self.FULL, billing="False")
@@ -149,7 +168,7 @@ class DeployScriptTest(unittest.TestCase):
         path = self.capture / "service.json"
         path.write_text(json.dumps({
             "spec": {"template": {"spec": {"containers": [{
-                "image": "us-central1-docker.pkg.dev/p/mcp-servers/google-ads-mcp:0.0.5",
+                "image": "us-central1-docker.pkg.dev/p/mcp-servers/google-ads-mcp:0.0.7",
                 "env": [{"name": "GOOGLE_ADS_MCP_OAUTH_CLIENT_ID", "value": CLIENT_ID},
                         {"name": "GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET",
                          "valueFrom": {"secretKeyRef": {"name": "google-ads-mcp-client-secret", "key": "latest"}}},

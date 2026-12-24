@@ -1,6 +1,6 @@
 # Google Ads in claude.ai (web, Desktop and mobile) — hosted connector
 
-Runs Google's **read-only** Google Ads MCP server (`googleads/google-ads-mcp`, pinned `v0.0.5`) on **Cloud Run** in
+Runs Google's **read-only** Google Ads MCP server (`googleads/google-ads-mcp`, pinned `v0.0.7`) on **Cloud Run** in
 your own Google Cloud project, and adds it to claude.ai as a **custom connector**. One connector then works in
 claude.ai on the web, in the Claude Desktop app and in the mobile apps. Each person signs in with their own Google
 account; the server has no credentials of its own for your Ads data.
@@ -62,11 +62,19 @@ The connector appears automatically in the Claude Desktop and mobile apps under 
 **local** server to Claude Desktop (`docs/claude-desktop.md`), you may see Google Ads twice in Desktop; keep one (the
 hosted one also works away from your Mac) by removing the other from `claude_desktop_config.json`.
 
+## Security settings the script applies
+- **Read tools only.** Version 0.0.7 also contains tools that create assets, labels and negative keywords, switched on by
+  default. The script builds the image with a tool list that enables only `customers`, `search` and `metadata`.
+- **Sign-ins go back to Claude only.** `GOOGLE_ADS_MCP_ALLOWED_REDIRECT_URIS` is limited to claude.ai and claude.com.
+  Versions before 0.0.7 accept any address (advisory GHSA-pc6w-vp76-m8qc). Do not run an older version on Cloud Run.
+
+The local server on your Mac stays on 0.0.5: it has no sign-in page or public address, and offers read tools only.
+
 ## What gets created in your project
 | Resource | Name | Purpose |
 |---|---|---|
 | Cloud Run service | `google-ads-mcp` | The server (scales to zero when idle; max 2 instances) |
-| Artifact Registry repo | `mcp-servers` | The container image `google-ads-mcp:0.0.5` |
+| Artifact Registry repo | `mcp-servers` | The container image `google-ads-mcp:0.0.7` |
 | Firestore database | `(default)`, location `nam5` | Encrypted sign-in state, so sign-ins survive restarts |
 | Service account | `google-ads-mcp@…` | Runs the server; Firestore access and its two secrets only |
 | Secrets | `google-ads-mcp-client-secret`, `google-ads-mcp-jwt-key` | Web client secret; key that signs the server's tokens and derives the storage encryption key |
@@ -103,5 +111,5 @@ Re-running the script is safe: it reuses what exists and asks before rebuilding 
 | Sign-in: "invalid_client: The provided client secret is invalid" | The stored secret is not from the Web client the server uses (often the Desktop client's secret was pasted). Add a new secret on that Web client, re-run, answer **y** to "Replace it", then **y** to deploy (the server reads secrets only at start). `--status` shows the client ID and when the secret was replaced. |
 | Google: "The OAuth client was not found" (Error 401 invalid_client) | Compare the client ID in `--status` with Google Auth Platform → Clients in the **same project**. If they match, the client is new: Google can take from minutes to a few hours to activate it; wait, then reconnect. If not, re-run with the right client ID and its secret. |
 
-**Status:** the script is tested against stub `gcloud`/`git` (commands, prompts, secret handling). The first real
-deployment and the claude.ai sign-in are not yet verified end to end.
+**Status:** version 0.0.5 was deployed and used from claude.ai in October 2026. For 0.0.7, the tool list and the sign-in
+allowlist were checked against the real server running locally; the Cloud Run deployment of it is not yet verified.
