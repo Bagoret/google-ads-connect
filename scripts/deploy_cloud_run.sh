@@ -8,7 +8,7 @@
 # What it does (asks before each step that changes your project; re-running is safe):
 #   1. checks billing is enabled and turns on the APIs it needs (Cloud Run, Cloud Build, Artifact Registry,
 #      Firestore, Secret Manager, Google Ads API);
-#   2. builds google-ads-mcp 0.0.5 (Google's code, pinned tag) with Firestore support, into Artifact Registry;
+#   2. builds google-ads-mcp 0.0.7 (Google's code, pinned tag) with its read tools only and Firestore support, into Artifact Registry;
 #   3. creates a Firestore database (keeps sign-ins across restarts) and a dedicated service account;
 #   4. stores the Web OAuth client secret and a generated signing key in Secret Manager (never on the command line);
 #   5. deploys the service (public address; Google sign-in is the gate) and checks it answers.
@@ -21,7 +21,10 @@ set -euo pipefail
 export CLOUDSDK_CORE_DISABLE_PROMPTS=1
 
 UPSTREAM="https://github.com/googleads/google-ads-mcp"
-TAG="v0.0.5"
+TAG="v0.0.7"
+# Where a sign-in may be sent back to. Without this list any website could receive one (GHSA-pc6w-vp76-m8qc).
+ALLOWED_REDIRECTS="https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"
+TOOLS_CONFIG="/app/tools_config.yaml"  # in the image; the server refuses to start if it is missing
 SERVICE="google-ads-mcp"
 REPO="mcp-servers"
 SA_NAME="google-ads-mcp"
@@ -102,9 +105,14 @@ print("   service: %s (ready: %s)" % (st.get("url", "?"), ready.get("status", "?
 print("   revision: %s, deployed %s" % (st.get("latestReadyRevisionName", "?"), ready.get("lastTransitionTime", "?")))
 print("   image: %s" % container.get("image", "?"))
 for label, name in (("client ID", "GOOGLE_ADS_MCP_OAUTH_CLIENT_ID"), ("client secret", "GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET"),
-                    ("base URL", "GOOGLE_ADS_MCP_BASE_URL"), ("sign-in storage", "GOOGLE_ADS_MCP_STORAGE_TYPE")):
+                    ("base URL", "GOOGLE_ADS_MCP_BASE_URL"), ("read-only tool list", "GOOGLE_ADS_MCP_TOOLS_CONFIG"),
+                    ("allowed sign-in redirects", "GOOGLE_ADS_MCP_ALLOWED_REDIRECT_URIS"), ("sign-in storage", "GOOGLE_ADS_MCP_STORAGE_TYPE")):
     print("   %s: %s" % (label, show(name)))
 PY
+  case "$json" in
+    *"/${SERVICE}:${TAG#v}\""*) ;;
+    *) echo "   ✕ the running image is not version ${TAG#v}: re-run this script without --status to update"; rc=1 ;;
+  esac
   local secret when
   for secret in google-ads-mcp-client-secret google-ads-mcp-jwt-key; do
     when="$(gcloud secrets versions list "$secret" --project "$PROJECT_ID" --filter='state=ENABLED' \
@@ -188,6 +196,17 @@ else
   grep -q '^RUN uv pip install --system \.$' "$DOCKERFILE" || stop "upstream Dockerfile changed; update this script (expected 'RUN uv pip install --system .')."
   # The Firestore storage backend is an optional extra upstream; Cloud Run needs it to keep sign-ins.
   sed -i.bak 's/^RUN uv pip install --system \.$/RUN uv pip install --system ".[firestore]"/' "$DOCKERFILE"
+  # Since 0.0.6 upstream also ships tools that change an account, on by default. Only read tools are switched on
+  # here; a namespace that is not listed (e.g. one added by a later version) stays off.
+  cat > "$SRC/google-ads-mcp/tools_config.yaml" <<'YAML'
+namespaces:
+  customers: true
+  search: true
+  metadata: true
+  labels: false
+  assets: false
+  criteria: false
+YAML
   run gcloud builds submit "$SRC/google-ads-mcp" --tag "$IMAGE" --project "$PROJECT_ID"
 fi
 ok "image $IMAGE"
@@ -238,7 +257,7 @@ step "6/6 Deploy"
 ask_yes "   Deploy $SERVICE to Cloud Run at $URL (public address; Google sign-in required)?" || stop "not deployed."
 run gcloud run deploy "$SERVICE" --image "$IMAGE" --region "$REGION" --project "$PROJECT_ID" \
   --service-account "$SA" --allow-unauthenticated --min-instances 0 --max-instances 2 --memory 512Mi \
-  --set-env-vars "GOOGLE_PROJECT_ID=${PROJECT_ID},GOOGLE_ADS_MCP_OAUTH_CLIENT_ID=${CLIENT_ID},GOOGLE_ADS_MCP_BASE_URL=${URL},GOOGLE_ADS_MCP_STORAGE_TYPE=firestore,GOOGLE_ADS_MCP_STORAGE_FIRESTORE_PROJECT=${PROJECT_ID},FASTMCP_HOST=0.0.0.0" \
+  --set-env-vars "^|^GOOGLE_PROJECT_ID=${PROJECT_ID}|GOOGLE_ADS_MCP_OAUTH_CLIENT_ID=${CLIENT_ID}|GOOGLE_ADS_MCP_BASE_URL=${URL}|GOOGLE_ADS_MCP_STORAGE_TYPE=firestore|GOOGLE_ADS_MCP_STORAGE_FIRESTORE_PROJECT=${PROJECT_ID}|FASTMCP_HOST=0.0.0.0|GOOGLE_ADS_MCP_TOOLS_CONFIG=${TOOLS_CONFIG}|GOOGLE_ADS_MCP_ALLOWED_REDIRECT_URIS=${ALLOWED_REDIRECTS}" \
   --set-secrets "GOOGLE_ADS_MCP_OAUTH_CLIENT_SECRET=google-ads-mcp-client-secret:latest,GOOGLE_ADS_MCP_JWT_SIGNING_KEY=google-ads-mcp-jwt-key:latest"
 
 if [ "$DRY_RUN" = 0 ]; then
